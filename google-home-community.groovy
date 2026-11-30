@@ -83,7 +83,8 @@
 //   * Apr 12 2024 - Code cleanup
 //   * May 08 2026 - Move to the new "Integrations" menu
 //   * Jun 16 2026 - Optimize 'updated' method to only call 'allKnownDevices' once
-//   * Aug 03 2026 - Fix Authorization header in Report State requests on Hubitat 2.5.1
+//   * Aug 21 2026 - Added Input Selector Trait
+
 
 import groovy.json.JsonException
 import groovy.json.JsonOutput
@@ -117,6 +118,7 @@ preferences {
     page(name: "deviceTypePreferences")
     page(name: "deviceTypeDelete")
     page(name: "deviceTraitPreferences")
+    page(name: "inputSelectorDefinitions")
     page(name: "deviceTraitDelete")
     page(name: "togglePreferences")
     page(name: "toggleDelete")
@@ -594,10 +596,51 @@ def deviceTraitPreferences(deviceTrait) {
     if (deviceTrait == null) {
         deviceTrait = deviceTypeTraitFromSettings(state.currentlyEditingDeviceTrait)
     } else {
-        // re-load in case individual trait preferences functions have traits with submitOnChange: true
+        // Re-load the trait so saved settings are available when the page is rendered.
         deviceTrait = deviceTypeTraitFromSettings(deviceTrait.name)
     }
     state.currentlyEditingDeviceTrait = deviceTrait.name
+
+    // Input Selector uses a two-step configuration flow.
+    if (deviceTrait.type == "InputSelector") {
+        return dynamicPage(
+            name: "deviceTraitPreferences",
+            title: "Preferences For ${GOOGLE_DEVICE_TRAITS[deviceTrait.type]} Trait",
+            nextPage: "inputSelectorDefinitions",
+        ) {
+            section("Input Selector Settings") {
+                input(
+                    name: "${deviceTrait.name}.inputAttribute",
+                    title: "Current Input Attribute",
+                    description: "Hubitat attribute containing the currently selected input/source",
+                    type: "text",
+                    required: true,
+                    defaultValue: "mediaSource"
+                )
+
+                input(
+                    name: "${deviceTrait.name}.inputCount",
+                    title: "Number of Inputs",
+                    description: "Number of inputs/sources this device supports. Select Continue after choosing the number.",
+                    type: "enum",
+                    options: (1..12).collectEntries { [(it.toString()): it.toString()] },
+                    required: true,
+                    defaultValue: "6"
+                )
+            }
+
+            section {
+                href(
+                    title: "Remove Device Trait",
+                    description: "",
+                    style: "page",
+                    page: "deviceTraitDelete",
+                    params: deviceTrait,
+                )
+            }
+        }
+    }
+
     return dynamicPage(
         name: "deviceTraitPreferences",
         title: "Preferences For ${GOOGLE_DEVICE_TRAITS[deviceTrait.type]} Trait",
@@ -617,6 +660,87 @@ def deviceTraitPreferences(deviceTrait) {
     }
 }
 
+def inputSelectorDefinitions() {
+    def deviceTrait = deviceTypeTraitFromSettings(state.currentlyEditingDeviceTrait)
+    if (deviceTrait == null) {
+        return dynamicPage(name: "inputSelectorDefinitions", title: "Input Definitions", nextPage: "deviceTypePreferences") {
+            section { paragraph("Unable to load the Input Selector settings. Please go back and try again.") }
+        }
+    }
+
+    state.currentlyEditingDeviceTrait = deviceTrait.name
+    def inputCount = (deviceTrait.inputCount ?: 6).toInteger()
+
+    return dynamicPage(
+        name: "inputSelectorDefinitions",
+        title: "Input Definitions",
+        nextPage: "deviceTypePreferences",
+    ) {
+        section("Input Definitions") {
+            paragraph("Configure the ${inputCount} input(s) selected on the previous page.")
+
+            (1..inputCount).each { inputNumber ->
+                input(
+                    name: "${deviceTrait.name}.input.${inputNumber}.key",
+                    title: "Input ${inputNumber} - Google Key",
+                    description: "Unique Google identifier. Example: source_1 or hdmi_1",
+                    type: "text",
+                    required: true,
+                    defaultValue: "source_${inputNumber}"
+                )
+                input(
+                    name: "${deviceTrait.name}.input.${inputNumber}.name",
+                    title: "Input ${inputNumber} - Google Name(s)",
+                    description: "Name(s) Google will use. Separate synonyms with commas. Example: Sonos, Music",
+                    type: "text",
+                    required: true
+                )
+                input(
+                    name: "${deviceTrait.name}.input.${inputNumber}.value",
+                    title: "Input ${inputNumber} - Value Returned for Current Input Attribute",
+                    description: "Value reported by the Hubitat device for this input through the Current Input Attribute. Example: 1, 2, HDMI1, HDMI2, etc.",
+                    type: "text",
+                    required: true
+                )
+                input(
+                    name: "${deviceTrait.name}.input.${inputNumber}.command",
+                    title: "Input ${inputNumber} - Hubitat Command",
+                    description: "Command used to select this input. Example: Source1 or setInput",
+                    type: "text",
+                    required: true
+                )
+                input(
+                    name: "${deviceTrait.name}.input.${inputNumber}.parameter",
+                    title: "Input ${inputNumber} - Command Parameter",
+                    description: "Optional parameter passed to the Hubitat command. Leave blank if the command requires no parameter.",
+                    type: "text"
+                )
+            }
+        }
+
+        section("Input Navigation") {
+            input(
+                name: "${deviceTrait.name}.orderedInputs",
+                title: "Inputs Are Ordered",
+                description: "Tell Google that the inputs have a defined order",
+                type: "bool",
+                defaultValue: true
+            )
+            input(
+                name: "${deviceTrait.name}.nextInputCommand",
+                title: "Next Input Command",
+                description: "Optional Hubitat command to select the next input. Leave blank if unsupported.",
+                type: "text"
+            )
+            input(
+                name: "${deviceTrait.name}.previousInputCommand",
+                title: "Previous Input Command",
+                description: "Optional Hubitat command to select the previous input. Leave blank if unsupported.",
+                type: "text"
+            )
+        }
+    }
+}
 def deviceTraitDelete(deviceTrait) {
     return dynamicPage(name: "deviceTraitDelete", title: "Device Trait Deleted", nextPage: "deviceTypePreferences") {
         deleteDeviceTrait(deviceTrait)
@@ -2144,9 +2268,103 @@ private deviceTraitPreferences_TransportControl(deviceTrait) {
         )
     }
 }
-
 @SuppressWarnings('UnusedPrivateMethod')
-private deviceTraitPreferences_Volume(deviceTrait) {
+private deviceTraitPreferences_InputSelector(deviceTrait) {
+    section("Input Selector Settings") {
+        input(
+            name: "${deviceTrait.name}.inputAttribute",
+            title: "Current Input Attribute",
+            description: "Hubitat attribute containing the currently selected input/source",
+            type: "text",
+            required: true,
+            defaultValue: "mediaSource"
+        )
+
+        input(
+            name: "${deviceTrait.name}.inputCount",
+            title: "Number of Inputs",
+            description: "Number of inputs/sources this device supports",
+            type: "enum",
+            options: (1..12).collectEntries { [(it.toString()): it.toString()] },
+            required: true,
+            defaultValue: "6",
+            submitOnChange: true
+        )
+
+        def inputCount = deviceTrait.inputCount ?: 6
+
+        section("Input Definitions") {
+            (1..inputCount.toInteger()).each { inputNumber ->
+
+                input(
+                    name: "${deviceTrait.name}.input.${inputNumber}.key",
+                    title: "Input ${inputNumber} - Google Key",
+                    description: "Unique Google identifier. Example: source_1 or hdmi_1",
+                    type: "text",
+                    required: true,
+                    defaultValue: "source_${inputNumber}"
+                )
+
+                input(
+                    name: "${deviceTrait.name}.input.${inputNumber}.name",
+                    title: "Input ${inputNumber} - Google Name(s)",
+                    description: "Name(s) Google will use. Separate synonyms with commas. Example: Sonos, Music",
+                    type: "text",
+                    required: true
+                )
+
+                input(
+                    name: "${deviceTrait.name}.input.${inputNumber}.value",
+                    title: "Input ${inputNumber} - Hubitat Value",
+                    description: "Value reported by the Hubitat device for this input. Example: 1, 2, HDMI1, HDMI2, etc.",
+                    type: "text",
+                    required: true
+                )
+
+                input(
+                    name: "${deviceTrait.name}.input.${inputNumber}.command",
+                    title: "Input ${inputNumber} - Hubitat Command",
+                    description: "Command used to select this input. Example: Source1 or setInput",
+                    type: "text",
+                    required: true
+                )
+
+                input(
+                    name: "${deviceTrait.name}.input.${inputNumber}.parameter",
+                    title: "Input ${inputNumber} - Command Parameter",
+                    description: "Optional parameter passed to the Hubitat command. Leave blank if the command requires no parameter.",
+                    type: "text"
+                )
+            }
+        }
+
+        section("Input Navigation") {
+            input(
+                name: "${deviceTrait.name}.orderedInputs",
+                title: "Inputs Are Ordered",
+                description: "Tell Google that the inputs have a defined order",
+                type: "bool",
+                defaultValue: true
+            )
+
+            input(
+                name: "${deviceTrait.name}.nextInputCommand",
+                title: "Next Input Command",
+                description: "Optional Hubitat command to select the next input. Leave blank if unsupported.",
+                type: "text"
+            )
+
+            input(
+                name: "${deviceTrait.name}.previousInputCommand",
+                title: "Previous Input Command",
+                description: "Optional Hubitat command to select the previous input. Leave blank if unsupported.",
+                type: "text"
+            )
+        }
+    }
+}
+@SuppressWarnings('UnusedPrivateMethod')
+def deviceTraitPreferences_Volume(deviceTrait) {
     section("Volume Preferences") {
         input(
             name: "${deviceTrait.name}.volumeAttribute",
@@ -2265,17 +2483,27 @@ def handleAction() {
 @SuppressWarnings('Instanceof')
 private attributeHasExpectedValue(device, attrName, attrValue) {
     def currentValue = device.currentValue(attrName, true)
+
     if (attrValue instanceof Closure) {
         if (!attrValue(currentValue)) {
             LOGGER.debug("${device.name}: Expected value test returned false for " +
                          "attribute ${attrName} with value ${currentValue}")
             return false
         }
-    } else if (currentValue != attrValue) {
-        LOGGER.debug("${device.name}: current value of ${attrName} (${currentValue}) " +
-                     "does does not yet match expected value (${attrValue})")
-        return false
+    } else {
+        // Normalize values to strings for comparison.
+        // Hubitat may return attribute values as Strings while
+        // expected values may be Integers (or vice versa).
+        def currentComparable = currentValue?.toString()
+        def expectedComparable = attrValue?.toString()
+
+        if (currentComparable != expectedComparable) {
+            LOGGER.debug("${device.name}: current value of ${attrName} (${currentValue}) " +
+                         "does not yet match expected value (${attrValue})")
+            return false
+        }
     }
+
     return true
 }
 
@@ -2917,7 +3145,47 @@ private executeCommand_SetToggles(deviceInfo, command) {
     }
     return [attrsToCheck, states]
 }
+@SuppressWarnings('UnusedPrivateMethod')
+private executeCommand_SetInput(deviceInfo, command) {
+    def inputSelectorTrait = deviceInfo.deviceType.traits.InputSelector
+    def requestedInput = command.params.newInput
 
+    log.debug "Input Selector EXECUTE: ${deviceInfo.device.name}"
+    log.debug "Input Selector requested Google input: ${requestedInput}"
+
+    def inputDefinition = inputSelectorTrait.inputs[requestedInput]
+
+    if (inputDefinition == null) {
+        throw new Exception(JsonOutput.toJson([
+            errorCode: "invalidInput",
+            debugString: "Unknown Input Selector input: ${requestedInput}"
+        ]))
+    }
+
+    checkMfa(deviceInfo, "Set Input to ${inputDefinition.name}", command)
+
+    def hubitatCommand = inputDefinition.command
+    def hubitatValue = inputDefinition.value
+    def parameter = inputDefinition.parameter
+
+    log.debug "Input Selector matched '${requestedInput}' to Hubitat value '${hubitatValue}'"
+    log.debug "Input Selector executing Hubitat command '${hubitatCommand}' with parameter '${parameter}'"
+
+    if (parameter != null && parameter.toString().trim()) {
+        deviceInfo.device."${hubitatCommand}"(parameter)
+    } else {
+        deviceInfo.device."${hubitatCommand}"()
+    }
+
+    return [
+        [
+            (inputSelectorTrait.inputAttribute): hubitatValue
+        ],
+        [
+            currentInput: requestedInput
+        ]
+    ]
+}
 @SuppressWarnings('UnusedPrivateMethod')
 private executeCommand_setVolume(deviceInfo, command) {
     checkMfa(deviceInfo, "Set Volume", command)
@@ -3589,7 +3857,30 @@ private deviceStateForTrait_Toggles(deviceTrait, device) {
 private deviceStateForTrait_TransportControl(deviceTrait, device) {
     return [:]
 }
+@SuppressWarnings('UnusedPrivateMethod')
+private deviceStateForTrait_InputSelector(deviceTrait, device) {
+    def currentValue = device.currentValue(deviceTrait.inputAttribute)
 
+    log.debug "Input Selector QUERY: ${device.displayName ?: device.name}"
+    log.debug "Input Selector attribute: ${deviceTrait.inputAttribute}"
+    log.debug "Input Selector current Hubitat value: ${currentValue}"
+    log.debug "Input Selector configured inputs: ${deviceTrait.inputs}"
+
+    def currentInput = deviceTrait.inputs.find { inputKey, inputDefinition ->
+        inputDefinition.value?.toString() == currentValue?.toString()
+    }
+
+    if (currentInput == null) {
+        log.warn "Input Selector: Current Hubitat value '${currentValue}' did not match any configured input for ${device.displayName ?: device.name}"
+        return [:]
+    }
+
+    log.debug "Input Selector matched Hubitat value '${currentValue}' to Google key '${currentInput.key}'"
+
+    return [
+        currentInput: currentInput.key
+    ]
+}
 @SuppressWarnings('UnusedPrivateMethod')
 private deviceStateForTrait_Volume(deviceTrait, device) {
     def deviceState = [
@@ -3675,7 +3966,6 @@ private fetchOAuthToken() {
     }
     LOGGER.debug("Generating JWT to exchange for OAuth token")
     def signedJWT = generateSignedJWT()
-    LOGGER.debug("Generated signed JWT: ${signedJWT}")
     def params = [
         uri: "https://accounts.google.com/o/oauth2/token",
         body: [
@@ -3684,7 +3974,7 @@ private fetchOAuthToken() {
         ],
         requestContentType: "application/x-www-form-urlencoded",
     ]
-    LOGGER.debug("Fetching OAuth token with signed JWT: ${params}")
+    LOGGER.debug("Fetching OAuth token")
     httpPost(params) { resp ->
         LOGGER.debug("Got OAuth token response")
         state.oauthAccessToken = resp.data.access_token
@@ -4071,7 +4361,40 @@ private attributesForTrait_TransportControl(deviceTrait, device) {
         transportControlSupportedCommands: ["NEXT", "PAUSE", "PREVIOUS", "RESUME", "STOP"],
     ]
 }
+@SuppressWarnings(['UnusedPrivateMethod', 'UnusedPrivateMethodParameter'])
+private attributesForTrait_InputSelector(deviceTrait, device) {
+    def availableInputs = []
 
+    deviceTrait.inputs.each { inputKey, inputDefinition ->
+        def synonyms = inputDefinition.name
+            .split(',')
+            .collect { it.trim() }
+            .findAll { it }
+
+        if (synonyms) {
+            availableInputs << [
+                key: inputKey,
+                names: [
+                    [
+                        lang: "en",
+                        name_synonym: synonyms
+                    ]
+                ]
+            ]
+        }
+    }
+
+    def inputSelectorAttrs = [
+        availableInputs: availableInputs,
+        orderedInputs: deviceTrait.orderedInputs ?: false
+    ]
+
+    log.debug "Input Selector SYNC: ${device.displayName ?: device.name}"
+    log.debug "Input Selector SYNC available inputs: ${availableInputs}"
+    log.debug "Input Selector SYNC attributes: ${inputSelectorAttrs}"
+
+    return inputSelectorAttrs
+}
 @SuppressWarnings(['UnusedPrivateMethod', 'UnusedPrivateMethodParameter'])
 private attributesForTrait_Volume(deviceTrait, device) {
     return [
@@ -4652,7 +4975,44 @@ private traitFromSettings_TransportControl(traitName) {
     ]
     return transportControlTrait
 }
+@SuppressWarnings('UnusedPrivateMethod')
+private traitFromSettings_InputSelector(traitName) {
+    def inputCount = settings."${traitName}.inputCount"
 
+    if (inputCount == null) {
+        inputCount = 6
+    }
+
+    def inputs = [:]
+
+    (1..inputCount.toInteger()).each { inputNumber ->
+        def key = settings."${traitName}.input.${inputNumber}.key"
+        def name = settings."${traitName}.input.${inputNumber}.name"
+        def value = settings."${traitName}.input.${inputNumber}.value"
+        def command = settings."${traitName}.input.${inputNumber}.command"
+        def parameter = settings."${traitName}.input.${inputNumber}.parameter"
+
+        if (key && name && value && command) {
+            inputs[key] = [
+                key:       key,
+                name:      name,
+                value:     value,
+                command:   command,
+                parameter: parameter
+            ]
+        }
+    }
+
+    return [
+        inputAttribute:       settings."${traitName}.inputAttribute" ?: "mediaSource",
+        inputCount:           inputCount.toInteger(),
+        inputs:               inputs,
+        orderedInputs:        settings."${traitName}.orderedInputs" != false,
+        nextInputCommand:     settings."${traitName}.nextInputCommand",
+        previousInputCommand: settings."${traitName}.previousInputCommand",
+        commands:             ["SetInput"]
+    ]
+}
 @SuppressWarnings('UnusedPrivateMethod')
 private traitFromSettings_Volume(traitName) {
     def canMuteUnmute = settings."${traitName}.canMuteUnmute"
@@ -4991,6 +5351,25 @@ private deleteDeviceTrait_TransportControl(deviceTrait) {
     app.removeSetting("${deviceTrait.name}.previousCommand")
     app.removeSetting("${deviceTrait.name}.resumeCommand")
     app.removeSetting("${deviceTrait.name}.stopCommand")
+}
+@SuppressWarnings('UnusedPrivateMethod')
+private deleteDeviceTrait_InputSelector(deviceTrait) {
+    app.removeSetting("${deviceTrait.name}.inputAttribute")
+    app.removeSetting("${deviceTrait.name}.inputCount")
+
+    def inputCount = (deviceTrait.inputCount ?: 6).toInteger()
+
+    (1..inputCount).each { inputNumber ->
+        app.removeSetting("${deviceTrait.name}.input.${inputNumber}.key")
+        app.removeSetting("${deviceTrait.name}.input.${inputNumber}.name")
+        app.removeSetting("${deviceTrait.name}.input.${inputNumber}.value")
+        app.removeSetting("${deviceTrait.name}.input.${inputNumber}.command")
+        app.removeSetting("${deviceTrait.name}.input.${inputNumber}.parameter")
+    }
+
+    app.removeSetting("${deviceTrait.name}.orderedInputs")
+    app.removeSetting("${deviceTrait.name}.nextInputCommand")
+    app.removeSetting("${deviceTrait.name}.previousInputCommand")
 }
 
 @SuppressWarnings('UnusedPrivateMethod')
@@ -5393,7 +5772,7 @@ private static final GOOGLE_DEVICE_TRAITS = [
     FanSpeed: "Fan Speed",
     //Fill: "Fill",
     HumiditySetting: "Humidity Setting",
-    //InputSelector: "Input Selector",
+    InputSelector: "Input Selector",
     //LightEffects: "Light Effects",
     Locator: "Locator",
     LockUnlock: "Lock/Unlock",
